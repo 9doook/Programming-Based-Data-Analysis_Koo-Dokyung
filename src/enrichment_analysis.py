@@ -1,63 +1,37 @@
-
 """
-GSE159984 GO 및 KEGG 기능적 풍부도 분석
+Universal functional enrichment analysis for GEO transcriptome datasets.
 
-1. 데이터셋별 배경 유전자 집합 구축
-2. 전체 DEG, 상향 및 하향 조절 유전자 분리
-3. GO 및 KEGG 유전자 집합 다운로드 및 보존
-4. 초기하분포를 이용한 과대표현 분석
-5. Benjamini-Hochberg 다중검정 보정
-6. 분석 결과 및 유전자 매핑 정보 저장
+Features
+--------
+1. Loads dataset and enrichment settings from JSON configuration.
+2. Uses standardized DEG tables and dataset-specific DEG result folders.
+3. Performs hypergeometric over-representation analysis.
+4. Applies Benjamini-Hochberg multiple-testing correction.
+5. Caches Enrichr gene-set libraries with SHA-256 verification.
+6. Saves enrichment tables, summaries, and gene-mapping reports.
 """
 
+import argparse
 import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+import gseapy as gp
 import numpy as np
 import pandas as pd
-import gseapy as gp
+from scipy.stats import false_discovery_control, hypergeom
 
-from scipy.stats import (
-    hypergeom,
-    false_discovery_control,
-)
-
-from config.analysis_config import (
-    DATA_FILES,
-    DEG_DIR,
-)
-
+from src.config_loader import PROJECT_ROOT, load_config
 from src.analyze_deg import load_deg_data
 
 
-# ========================================
-# 1. 기능적 풍부도 분석 설정
-# ========================================
+# ============================================================
+# 1. Default configuration and compatibility settings
+# ============================================================
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "datasets" / "GSE159984.json"
 
-ENRICHMENT_DIR = (
-    PROJECT_ROOT / "results" / "enrichment"
-)
-
-LIBRARY_DIR = (
-    PROJECT_ROOT / "data" / "gene_sets"
-)
-
-# 기능적 풍부도 분석의 유의성 기준
-ENRICHMENT_FDR = 0.05
-
-# 사용할 인간 유전자 집합 라이브러리
-GENE_SET_LIBRARIES = {
-    "go_bp": "GO_Biological_Process_2023",
-    "go_mf": "GO_Molecular_Function_2023",
-    "go_cc": "GO_Cellular_Component_2023",
-    "kegg": "KEGG_2021_Human",
-}
-
-# 분석할 DEG 분류
 GENE_GROUPS = {
     "all": "all_deg",
     "upregulated": "upregulated",
@@ -78,13 +52,74 @@ RESULT_COLUMNS = [
 ]
 
 
-# ========================================
-# 2. 유전자 식별자 정리
-# ========================================
+def _load_default_settings():
+    """Load the default dataset configuration for module-level compatibility."""
+    return load_config(DEFAULT_CONFIG_PATH)
+
+
+_DEFAULT_SETTINGS = _load_default_settings()
+
+DEFAULT_DATASETS = list(_DEFAULT_SETTINGS["input"]["files"])
+
+# These constants remain available for existing tests and scripts.
+DATA_FILES = {
+    name: PROJECT_ROOT / "results" / "standardized" / f"{name}.csv"
+    for name in DEFAULT_DATASETS
+}
+
+DEG_DIR = Path(_DEFAULT_SETTINGS["output"]["directory"])
+ENRICHMENT_DIR = DEG_DIR.parent / "enrichment"
+LIBRARY_DIR = PROJECT_ROOT / "data" / "gene_sets"
+
+ENRICHMENT_FDR = _DEFAULT_SETTINGS["enrichment"]["fdr_threshold"]
+GENE_SET_LIBRARIES = dict(
+    _DEFAULT_SETTINGS["enrichment"]["gene_set_libraries"]
+)
+
+
+# ============================================================
+# 2. Configuration helpers
+# ============================================================
+
+def get_dataset_paths(config):
+    """Build standardized input paths and DEG output paths from config."""
+    standardized_dir = PROJECT_ROOT / "results" / "standardized"
+    deg_dir = Path(config["output"]["directory"])
+
+    standardized_files = {
+        dataset: standardized_dir / f"{dataset}.csv"
+        for dataset in config["input"]["files"]
+    }
+
+    return standardized_files, deg_dir
+
+
+def configure_analysis(config_path=None):
+    """Load a configuration and return all paths and analysis settings."""
+    selected_config = config_path or DEFAULT_CONFIG_PATH
+    config = load_config(selected_config)
+
+    standardized_files, deg_dir = get_dataset_paths(config)
+    enrichment_dir = deg_dir.parent / "enrichment"
+
+    return {
+        "config": config,
+        "data_files": standardized_files,
+        "deg_dir": deg_dir,
+        "enrichment_dir": enrichment_dir,
+        "fdr_threshold": config["enrichment"]["fdr_threshold"],
+        "gene_set_libraries": dict(
+            config["enrichment"]["gene_set_libraries"]
+        ),
+    }
+
+
+# ============================================================
+# 3. Gene identifier normalization
+# ============================================================
 
 def normalize_gene_symbols(values):
-    """결측값과 중복을 제거하고 유전자 기호를 정리한다."""
-
+    """Remove missing values and duplicates and normalize gene symbols."""
     symbols = set()
 
     invalid_symbols = {
@@ -98,7 +133,6 @@ def normalize_gene_symbols(values):
     }
 
     for value in values:
-
         if pd.isna(value):
             continue
 
@@ -111,114 +145,73 @@ def normalize_gene_symbols(values):
 
 
 def get_gene_symbols(df):
-    """데이터프레임에서 유전자 기호를 추출한다."""
-
-    if "short_id" not in df.columns:
-
+    """Extract gene symbols from a standardized or original DEG dataframe."""
+    if "gene_symbol" in df.columns:
+        column = "gene_symbol"
+    elif "short_id" in df.columns:
+        column = "short_id"
+    else:
         raise ValueError(
-            "short_id 열이 존재하지 않습니다."
+            "gene_symbol 또는 short_id 열이 존재하지 않습니다."
         )
 
-    return normalize_gene_symbols(
-        df["short_id"]
-    )
+    return normalize_gene_symbols(df[column])
 
 
-# ========================================
-# 3. 유전자 집합 라이브러리 관리
-# ========================================
+# ============================================================
+# 4. Gene-set library management
+# ============================================================
 
-def load_gene_set_library(library_name):
-    """유전자 집합을 다운로드하거나 저장된 자료를 재사용한다."""
+def load_gene_set_library(library_name, organism="Human"):
+    """Download a gene-set library or reuse a checksum-verified local cache."""
+    LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
 
-    LIBRARY_DIR.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
+    library_path = LIBRARY_DIR / f"{library_name}.json"
+    metadata_path = LIBRARY_DIR / f"{library_name}_metadata.json"
 
-    library_path = (
-        LIBRARY_DIR / f"{library_name}.json"
-    )
-
-    metadata_path = (
-        LIBRARY_DIR / f"{library_name}_metadata.json"
-    )
-
-    # 저장된 라이브러리가 있으면 재사용
     if library_path.exists():
-
-        print(
-            f"[CACHE] {library_name}"
-        )
+        print(f"[CACHE] {library_name}")
 
         if not metadata_path.exists():
-
             raise ValueError(
-                f"라이브러리 메타데이터가 없습니다: "
-                f"{metadata_path}"
+                f"라이브러리 메타데이터가 없습니다: {metadata_path}"
             )
 
-        with metadata_path.open(
-            encoding="utf-8"
-        ) as file:
-
+        with metadata_path.open(encoding="utf-8") as file:
             metadata = json.load(file)
 
         checksum = hashlib.sha256(
             library_path.read_bytes()
         ).hexdigest()
 
-        if checksum != metadata["sha256"]:
-
+        if checksum != metadata.get("sha256"):
             raise ValueError(
-                f"라이브러리 체크섬 불일치: "
-                f"{library_name}"
+                f"라이브러리 체크섬 불일치: {library_name}"
             )
 
-        with library_path.open(
-            encoding="utf-8"
-        ) as file:
-
+        with library_path.open(encoding="utf-8") as file:
             raw_library = json.load(file)
 
     else:
+        print(f"[DOWNLOAD] {library_name}")
 
-        print(
-            f"[DOWNLOAD] {library_name}"
-        )
-
-        # Enrichr에서 인간 유전자 집합 다운로드
         downloaded = gp.get_library(
             name=library_name,
-            organism="Human",
+            organism=organism,
         )
 
         raw_library = {}
 
         for term, genes in downloaded.items():
-
-            normalized = normalize_gene_symbols(
-                genes
-            )
+            normalized = normalize_gene_symbols(genes)
 
             if normalized:
-
-                raw_library[term] = sorted(
-                    normalized
-                )
+                raw_library[term] = sorted(normalized)
 
         if not raw_library:
+            raise ValueError(f"빈 라이브러리: {library_name}")
 
-            raise ValueError(
-                f"빈 라이브러리: {library_name}"
-            )
-
-        # 다운로드한 유전자 집합을 로컬에 보존
-        with library_path.open(
-            "w",
-            encoding="utf-8",
-        ) as file:
-
+        with library_path.open("w", encoding="utf-8") as file:
             json.dump(
                 raw_library,
                 file,
@@ -234,7 +227,7 @@ def load_gene_set_library(library_name):
         metadata = {
             "library_name": library_name,
             "source": "Enrichr",
-            "organism": "Human",
+            "organism": organism,
             "downloaded_at_utc": datetime.now(
                 timezone.utc
             ).isoformat(),
@@ -243,11 +236,7 @@ def load_gene_set_library(library_name):
             "sha256": checksum,
         }
 
-        with metadata_path.open(
-            "w",
-            encoding="utf-8",
-        ) as file:
-
+        with metadata_path.open("w", encoding="utf-8") as file:
             json.dump(
                 metadata,
                 file,
@@ -260,68 +249,51 @@ def load_gene_set_library(library_name):
         for term, genes in raw_library.items()
     }
 
-    if not library:
+    library = {
+        term: genes
+        for term, genes in library.items()
+        if genes
+    }
 
+    if not library:
         raise ValueError(
-            f"사용 가능한 유전자 집합이 없습니다: "
-            f"{library_name}"
+            f"사용 가능한 유전자 집합이 없습니다: {library_name}"
         )
 
-    print(
-        f"유전자 집합 수: {len(library):,}"
-    )
-
+    print(f"유전자 집합 수: {len(library):,}")
     return library
 
 
-# ========================================
-# 4. 기능적 풍부도 분석
-# ========================================
+# ============================================================
+# 5. Hypergeometric over-representation analysis
+# ============================================================
 
 def run_enrichment(
     query_genes,
     background_genes,
     gene_sets,
+    fdr_threshold=ENRICHMENT_FDR,
 ):
-    """초기하분포를 이용한 과대표현 분석을 수행한다."""
-
+    """Perform hypergeometric enrichment and BH multiple-testing correction."""
     query_genes = set(query_genes)
-
     background_genes = set(background_genes)
 
-    # 라이브러리에 포함된 전체 유전자 집합
     library_genes = set()
-
     for genes in gene_sets.values():
-
         library_genes.update(genes)
 
-    # 실제 분석 대상 중 라이브러리에 매핑되는 유전자
-    effective_background = (
-        background_genes & library_genes
-    )
+    effective_background = background_genes & library_genes
+    effective_query = query_genes & effective_background
 
-    # 배경 유전자 및 라이브러리에 포함되는 DEG
-    effective_query = (
-        query_genes & effective_background
-    )
-
-    background_size = len(
-        effective_background
-    )
-
-    query_size = len(
-        effective_query
-    )
+    background_size = len(effective_background)
+    query_size = len(effective_query)
 
     mapping_report = {
         "input_query_genes": len(query_genes),
         "input_background_genes": len(background_genes),
         "mapped_query_genes": query_size,
         "mapped_background_genes": background_size,
-        "unmapped_query_genes": len(
-            query_genes - effective_query
-        ),
+        "unmapped_query_genes": len(query_genes - effective_query),
         "unmapped_background_genes": len(
             background_genes - effective_background
         ),
@@ -335,35 +307,21 @@ def run_enrichment(
         "significant_terms": 0,
     }
 
-    # 분석 가능한 유전자가 없는 경우
     if background_size == 0 or query_size == 0:
-
-        return (
-            pd.DataFrame(columns=RESULT_COLUMNS),
-            mapping_report,
-        )
+        return pd.DataFrame(columns=RESULT_COLUMNS), mapping_report
 
     results = []
 
     for term, genes in gene_sets.items():
-
-        # 배경 유전자 집합에 존재하는 유전자만 사용
-        term_genes = (
-            set(genes) & effective_background
-        )
-
+        term_genes = set(genes) & effective_background
         term_size = len(term_genes)
 
         if term_size == 0:
             continue
 
-        overlap = (
-            effective_query & term_genes
-        )
-
+        overlap = effective_query & term_genes
         overlap_count = len(overlap)
 
-        # 초기하분포의 상측 확률 계산
         pvalue = float(
             hypergeom.sf(
                 overlap_count - 1,
@@ -373,17 +331,9 @@ def run_enrichment(
             )
         )
 
-        gene_ratio = (
-            overlap_count / query_size
-        )
-
-        expected_ratio = (
-            term_size / background_size
-        )
-
-        fold_enrichment = (
-            gene_ratio / expected_ratio
-        )
+        gene_ratio = overlap_count / query_size
+        expected_ratio = term_size / background_size
+        fold_enrichment = gene_ratio / expected_ratio
 
         results.append({
             "term": term,
@@ -398,151 +348,135 @@ def run_enrichment(
         })
 
     if not results:
-
-        return (
-            pd.DataFrame(columns=RESULT_COLUMNS),
-            mapping_report,
-        )
+        return pd.DataFrame(columns=RESULT_COLUMNS), mapping_report
 
     result_df = pd.DataFrame(results)
 
-    # 중첩 유전자가 없는 경로도 포함하여
-    # 검정한 전체 경로에 다중검정 보정 적용
-    result_df["adjusted_pvalue"] = (
-        false_discovery_control(
-            result_df["pvalue"].to_numpy(),
-            method="bh",
-        )
+    result_df["adjusted_pvalue"] = false_discovery_control(
+        result_df["pvalue"].to_numpy(),
+        method="bh",
     )
 
-    result_df = result_df[
-        RESULT_COLUMNS
-    ]
+    result_df = result_df[RESULT_COLUMNS]
 
     result_df = result_df.sort_values(
-        by=[
-            "adjusted_pvalue",
-            "pvalue",
-            "term",
-        ],
+        by=["adjusted_pvalue", "pvalue", "term"],
         ascending=True,
     ).reset_index(drop=True)
 
-    mapping_report["tested_terms"] = len(
-        result_df
-    )
-
+    mapping_report["tested_terms"] = len(result_df)
     mapping_report["significant_terms"] = int(
-        (
-            result_df["adjusted_pvalue"]
-            < ENRICHMENT_FDR
-        ).sum()
+        (result_df["adjusted_pvalue"] < fdr_threshold).sum()
     )
 
     return result_df, mapping_report
 
 
-# ========================================
-# 5. 데이터셋별 기능적 풍부도 분석
-# ========================================
+# ============================================================
+# 6. Dataset-level enrichment analysis
+# ============================================================
+
+def _read_standardized_data(file_path):
+    """Load a standardized DEG table and validate required columns."""
+    file_path = Path(file_path)
+
+    if not file_path.exists():
+        raise FileNotFoundError(
+            f"표준화된 입력 파일을 찾을 수 없습니다: {file_path}"
+        )
+
+    df = pd.read_csv(file_path)
+
+    required = {"gene_symbol", "log2fc", "padj"}
+    missing = required - set(df.columns)
+
+    if missing:
+        raise ValueError(
+            f"표준화된 파일에 필수 열이 없습니다: {sorted(missing)}"
+        )
+
+    for column in ("log2fc", "padj"):
+        df[column] = pd.to_numeric(df[column], errors="coerce")
+
+    return df
+
 
 def analyze_dataset(
     dataset_name,
-    file_path,
-    libraries,
+    file_path=None,
+    libraries=None,
+    deg_dir=None,
+    enrichment_dir=None,
+    fdr_threshold=ENRICHMENT_FDR,
+    library_names=None,
 ):
-    """개별 데이터셋의 GO 및 KEGG 분석을 수행한다."""
+    """Run enrichment for all, upregulated, and downregulated genes."""
+    print(f"\n[ANALYSIS] {dataset_name}")
 
-    print(
-        f"\n[ANALYSIS] {dataset_name}"
+    file_path = Path(
+        file_path or DATA_FILES[dataset_name]
     )
+    deg_dir = Path(deg_dir or DEG_DIR)
+    enrichment_dir = Path(enrichment_dir or ENRICHMENT_DIR)
 
-    # 원본 전체 DEG 통계 자료 불러오기
-    full_df = load_deg_data(
-        file_path
-    )
+    full_df = _read_standardized_data(file_path)
 
-    # 유효한 통계량을 가진 분석 대상만 배경으로 사용
     valid = (
-        np.isfinite(full_df["log2FoldChange"])
+        np.isfinite(full_df["log2fc"])
         & np.isfinite(full_df["padj"])
         & full_df["padj"].between(0, 1)
     )
 
     background_df = full_df.loc[valid]
+    background_genes = get_gene_symbols(background_df)
 
-    background_genes = get_gene_symbols(
-        background_df
-    )
+    print(f"배경 데이터 행 수: {len(background_df):,}")
+    print(f"고유 배경 유전자 기호 수: {len(background_genes):,}")
 
-    print(
-        f"배경 데이터 행 수: {len(background_df):,}"
-    )
-
-    print(
-        f"고유 배경 유전자 기호 수: "
-        f"{len(background_genes):,}"
-    )
-
-    dataset_dir = (
-        ENRICHMENT_DIR / dataset_name
-    )
-
-    dataset_dir.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
+    dataset_dir = enrichment_dir / dataset_name
+    dataset_dir.mkdir(parents=True, exist_ok=True)
 
     summary_rows = []
-
     mapping_reports = []
 
-    for group_name, file_suffix in GENE_GROUPS.items():
+    for group_name, filename in GENE_GROUPS.items():
+        filename = str(filename)
 
-        deg_path = (
-            DEG_DIR
-            / f"{dataset_name}_{file_suffix}.csv"
-        )
+        if not filename.lower().endswith(".csv"):
+            filename += ".csv"
 
-        deg_df = pd.read_csv(
-            deg_path,
-            dtype={"short_id": str},
-        )
+        deg_path = deg_dir / dataset_name / filename
 
-        query_genes = get_gene_symbols(
-            deg_df
-        )
+        if not deg_path.exists():
+            raise FileNotFoundError(
+                f"DEG 결과 파일을 찾을 수 없습니다: {deg_path}"
+            )
 
-        print(
-            f"\n[GROUP] {group_name}"
-        )
+        deg_df = pd.read_csv(deg_path)
+        query_genes = get_gene_symbols(deg_df)
 
-        print(
-            f"DEG 행 수: {len(deg_df):,}"
-        )
-
-        print(
-            f"고유 DEG 유전자 기호 수: "
-            f"{len(query_genes):,}"
-        )
+        print(f"\n[GROUP] {group_name}")
+        print(f"DEG 행 수: {len(deg_df):,}")
+        print(f"고유 DEG 유전자 기호 수: {len(query_genes):,}")
 
         for library_key, gene_sets in libraries.items():
-
             result_df, mapping = run_enrichment(
                 query_genes,
                 background_genes,
                 gene_sets,
+                fdr_threshold=fdr_threshold,
             )
 
             significant = result_df.loc[
-                result_df["adjusted_pvalue"]
-                < ENRICHMENT_FDR
+                result_df["adjusted_pvalue"] < fdr_threshold
             ].copy()
 
-            # 검정한 전체 경로 저장
             all_path = (
+                dataset_dir / f"{group_name}_{library_key}_all.csv"
+            )
+            significant_path = (
                 dataset_dir
-                / f"{group_name}_{library_key}_all.csv"
+                / f"{group_name}_{library_key}_significant.csv"
             )
 
             result_df.to_csv(
@@ -550,13 +484,6 @@ def analyze_dataset(
                 index=False,
                 encoding="utf-8-sig",
             )
-
-            # 유의한 경로만 별도로 저장
-            significant_path = (
-                dataset_dir
-                / f"{group_name}_{library_key}_significant.csv"
-            )
-
             significant.to_csv(
                 significant_path,
                 index=False,
@@ -567,121 +494,102 @@ def analyze_dataset(
                 "dataset": dataset_name,
                 "gene_group": group_name,
                 "library": library_key,
-                "library_name": GENE_SET_LIBRARIES[
-                    library_key
-                ],
+                "library_name": (library_names or {}).get(
+                    library_key, library_key
+                ),
+                "fdr_threshold": fdr_threshold,
                 "deg_rows": len(deg_df),
                 "background_rows": len(background_df),
             })
-
             mapping_reports.append(mapping)
 
             summary_rows.append({
                 "dataset": dataset_name,
                 "gene_group": group_name,
                 "library": library_key,
+                "library_name": (library_names or {}).get(
+                    library_key, library_key
+                ),
+                "fdr_threshold": fdr_threshold,
                 "deg_rows": len(deg_df),
                 "unique_query_symbols": len(query_genes),
-                "mapped_query_genes": mapping[
-                    "mapped_query_genes"
-                ],
+                "mapped_query_genes": mapping["mapped_query_genes"],
                 "mapped_background_genes": mapping[
                     "mapped_background_genes"
                 ],
-                "tested_terms": mapping[
-                    "tested_terms"
-                ],
+                "tested_terms": mapping["tested_terms"],
                 "significant_terms": len(significant),
             })
 
             print(
                 f"[RESULT] {library_key}: "
-                f"매핑 유전자 "
-                f"{mapping['mapped_query_genes']:,}개, "
-                f"검정 경로 "
-                f"{mapping['tested_terms']:,}개, "
-                f"유의한 경로 "
-                f"{len(significant):,}개"
+                f"매핑 유전자 {mapping['mapped_query_genes']:,}개, "
+                f"검정 경로 {mapping['tested_terms']:,}개, "
+                f"유의한 경로 {len(significant):,}개"
             )
 
     return summary_rows, mapping_reports
 
 
-# ========================================
-# 6. 전체 기능적 풍부도 분석 실행
-# ========================================
+# ============================================================
+# 7. Full pipeline
+# ============================================================
 
-def main():
-    """4개 데이터셋의 기능적 풍부도 분석을 실행한다."""
+def main(config_path=None):
+    """Run enrichment using the selected JSON dataset configuration."""
+    settings = configure_analysis(config_path)
 
-    print(
-        "[START] GO and KEGG enrichment analysis"
-    )
+    config = settings["config"]
+    data_files = settings["data_files"]
+    deg_dir = settings["deg_dir"]
+    enrichment_dir = settings["enrichment_dir"]
+    fdr_threshold = settings["fdr_threshold"]
+    library_names = settings["gene_set_libraries"]
 
-    ENRICHMENT_DIR.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
+    organism = config["dataset"]["organism"]
 
-    libraries = {}
+    print("[START] Functional enrichment analysis")
+    print(f"Dataset: {config['dataset']['accession']}")
+    print(f"Organism: {organism}")
+    print(f"FDR threshold: {fdr_threshold}")
+    print(f"Datasets: {len(data_files)}")
+    print(f"Libraries: {len(library_names)}")
 
-    # 분석에 사용할 유전자 집합 준비
-    for library_key, library_name in (
-        GENE_SET_LIBRARIES.items()
-    ):
+    enrichment_dir.mkdir(parents=True, exist_ok=True)
 
-        libraries[library_key] = (
-            load_gene_set_library(library_name)
-        )
+    libraries = {
+        key: load_gene_set_library(name, organism=organism)
+        for key, name in library_names.items()
+    }
 
     all_summary_rows = []
-
     all_mapping_reports = []
 
-    # 4개 데이터셋 반복 분석
-    for dataset_name, file_path in DATA_FILES.items():
-
-        summary_rows, mapping_reports = (
-            analyze_dataset(
-                dataset_name,
-                file_path,
-                libraries,
-            )
+    for dataset_name, file_path in data_files.items():
+        summary_rows, mapping_reports = analyze_dataset(
+            dataset_name=dataset_name,
+            file_path=file_path,
+            libraries=libraries,
+            deg_dir=deg_dir,
+            enrichment_dir=enrichment_dir,
+            fdr_threshold=fdr_threshold,
+            library_names=library_names,
         )
 
-        all_summary_rows.extend(
-            summary_rows
-        )
+        all_summary_rows.extend(summary_rows)
+        all_mapping_reports.extend(mapping_reports)
 
-        all_mapping_reports.extend(
-            mapping_reports
-        )
+    summary_df = pd.DataFrame(all_summary_rows)
 
-    # 전체 분석 요약 저장
-    summary_df = pd.DataFrame(
-        all_summary_rows
-    )
-
-    summary_path = (
-        ENRICHMENT_DIR / "enrichment_summary.csv"
-    )
-
+    summary_path = enrichment_dir / "enrichment_summary.csv"
     summary_df.to_csv(
         summary_path,
         index=False,
         encoding="utf-8-sig",
     )
 
-    # 유전자 매핑 및 분석 정보 저장
-    mapping_path = (
-        ENRICHMENT_DIR / "gene_mapping_report.json"
-    )
-
-    with mapping_path.open(
-        "w",
-        encoding="utf-8",
-    ) as file:
-
+    mapping_path = enrichment_dir / "gene_mapping_report.json"
+    with mapping_path.open("w", encoding="utf-8") as file:
         json.dump(
             all_mapping_reports,
             file,
@@ -689,28 +597,24 @@ def main():
             indent=2,
         )
 
-    print(
-        "\n[COMPLETE] Enrichment analysis finished."
-    )
+    print("\n[COMPLETE] Enrichment analysis finished.")
+    print(f"전체 분석 조합 수: {len(summary_df):,}")
+    print(f"분석 요약: {summary_path}")
+    print(f"유전자 매핑 보고서: {mapping_path}")
+    print(f"결과 저장 경로: {enrichment_dir}")
 
-    print(
-        f"전체 분석 조합 수: "
-        f"{len(summary_df):,}"
-    )
-
-    print(
-        f"분석 요약: {summary_path}"
-    )
-
-    print(
-        f"유전자 매핑 보고서: {mapping_path}"
-    )
-
-    print(
-        f"결과 저장 경로: {ENRICHMENT_DIR}"
-    )
+    return summary_df
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(
+        description="Universal GEO functional enrichment analysis"
+    )
+    parser.add_argument(
+        "--config",
+        default=str(DEFAULT_CONFIG_PATH),
+        help="Path to dataset configuration JSON",
+    )
+    args = parser.parse_args()
 
+    main(args.config)

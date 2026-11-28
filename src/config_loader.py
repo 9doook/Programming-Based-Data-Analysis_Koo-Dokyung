@@ -1,13 +1,15 @@
 
 """
-범용 GEO 전사체 분석 설정 로더
+Universal GEO Transcriptome Analysis Configuration Loader.
 
-JSON 설정 파일을 읽고 데이터셋 정보, 입력 파일,
-분석 기준 및 결과 저장 경로를 검증한다.
+Loads and validates dataset information, input files,
+analysis thresholds, enrichment settings, and output paths.
 """
 
 import json
+import math
 import re
+
 from pathlib import Path
 from typing import Any
 
@@ -17,20 +19,33 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 GEO_ACCESSION_PATTERN = re.compile(r"^GSE\d+$")
 
 
+# Default enrichment libraries for backward compatibility.
+DEFAULT_ENRICHMENT_LIBRARIES = {
+    "go_bp": "GO_Biological_Process_2023",
+    "go_mf": "GO_Molecular_Function_2023",
+    "go_cc": "GO_Cellular_Component_2023",
+    "kegg": "KEGG_2021_Human",
+}
+
+
 def _require_mapping(value: Any, name: str) -> dict:
-    """설정 항목이 JSON 객체인지 확인한다."""
+    """Validate that a configuration item is a JSON object."""
 
     if not isinstance(value, dict):
-        raise ValueError(f"{name}은 JSON 객체여야 합니다.")
+        raise ValueError(
+            f"{name}은 JSON 객체여야 합니다."
+        )
 
     return value
 
 
 def _require_string(value: Any, name: str) -> str:
-    """필수 문자열 항목을 검증한다."""
+    """Validate a required non-empty string."""
 
     if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{name}은 비어 있지 않은 문자열이어야 합니다.")
+        raise ValueError(
+            f"{name}은 비어 있지 않은 문자열이어야 합니다."
+        )
 
     return value.strip()
 
@@ -40,7 +55,7 @@ def _resolve_relative_path(
     value: str,
     name: str,
 ) -> Path:
-    """프로젝트 루트를 기준으로 경로를 해석한다."""
+    """Resolve a project-relative path safely."""
 
     value = _require_string(value, name)
     relative_path = Path(value)
@@ -60,27 +75,49 @@ def _resolve_relative_path(
     return resolved
 
 
+def _validate_probability(value: Any, name: str) -> float:
+    """Validate a probability threshold in the interval (0, 1]."""
+
+    try:
+        threshold = float(value)
+    except (TypeError, ValueError) as error:
+        raise ValueError(
+            f"{name}은 숫자여야 합니다."
+        ) from error
+
+    if not math.isfinite(threshold):
+        raise ValueError(
+            f"{name}은 유한한 값이어야 합니다."
+        )
+
+    if not 0 < threshold <= 1:
+        raise ValueError(
+            f"{name}은 0 초과 1 이하여야 합니다."
+        )
+
+    return threshold
+
+
 def load_config(
     config_path: str | Path,
     project_root: str | Path | None = None,
 ) -> dict[str, Any]:
     """
-    JSON 설정 파일을 읽고 검증한다.
+    Load and validate a GEO dataset configuration.
 
     Parameters
     ----------
     config_path:
-        JSON 설정 파일 경로.
+        Path to the dataset JSON configuration.
 
     project_root:
-        상대 경로를 해석할 프로젝트 루트.
-        생략하면 현재 프로젝트 루트를 사용한다.
+        Project root used to resolve relative paths.
+        Defaults to PROJECT_ROOT.
 
     Returns
     -------
     dict
-        검증된 데이터셋 설정.
-        파일 및 출력 경로는 절대 경로로 변환된다.
+        Validated configuration with resolved paths.
     """
 
     root = Path(
@@ -114,7 +151,7 @@ def load_config(
     raw = _require_mapping(raw, "설정 파일")
 
     # --------------------------------------------------------
-    # 1. 데이터셋 정보
+    # 1. Dataset information
     # --------------------------------------------------------
 
     dataset = _require_mapping(
@@ -143,7 +180,7 @@ def load_config(
     )
 
     # --------------------------------------------------------
-    # 2. 입력 데이터 정보
+    # 2. Input data information
     # --------------------------------------------------------
 
     input_config = _require_mapping(
@@ -205,6 +242,7 @@ def load_config(
     base_url = input_config.get("base_url")
 
     if base_url is not None:
+
         base_url = _require_string(
             base_url,
             "input.base_url",
@@ -218,7 +256,7 @@ def load_config(
         base_url = base_url.rstrip("/") + "/"
 
     # --------------------------------------------------------
-    # 3. 분석 기준
+    # 3. Differential expression analysis settings
     # --------------------------------------------------------
 
     analysis = _require_mapping(
@@ -226,32 +264,25 @@ def load_config(
         "analysis",
     )
 
-    try:
-        padj_threshold = float(
-            analysis.get("padj_threshold", 0.05)
-        )
+    padj_threshold = _validate_probability(
+        analysis.get("padj_threshold", 0.05),
+        "padj_threshold",
+    )
 
+    try:
         log2fc_threshold = float(
             analysis.get("log2fc_threshold", 0.58)
         )
 
     except (TypeError, ValueError) as error:
         raise ValueError(
-            "분석 기준은 숫자여야 합니다."
+            "log2fc_threshold는 숫자여야 합니다."
         ) from error
 
-    import math
-
-    if not math.isfinite(padj_threshold):
-        raise ValueError("padj_threshold는 유한한 값이어야 합니다.")
-
-    if not 0 < padj_threshold <= 1:
-        raise ValueError(
-            "padj_threshold는 0 초과 1 이하여야 합니다."
-        )
-
     if not math.isfinite(log2fc_threshold):
-        raise ValueError("log2fc_threshold는 유한한 값이어야 합니다.")
+        raise ValueError(
+            "log2fc_threshold는 유한한 값이어야 합니다."
+        )
 
     if log2fc_threshold < 0:
         raise ValueError(
@@ -259,7 +290,52 @@ def load_config(
         )
 
     # --------------------------------------------------------
-    # 4. 출력 경로
+    # 4. Functional enrichment analysis settings
+    # --------------------------------------------------------
+
+    enrichment = _require_mapping(
+        raw.get("enrichment", {}),
+        "enrichment",
+    )
+
+    fdr_threshold = _validate_probability(
+        enrichment.get("fdr_threshold", 0.05),
+        "enrichment.fdr_threshold",
+    )
+
+    gene_set_libraries = enrichment.get(
+        "gene_set_libraries",
+        DEFAULT_ENRICHMENT_LIBRARIES,
+    )
+
+    gene_set_libraries = _require_mapping(
+        gene_set_libraries,
+        "enrichment.gene_set_libraries",
+    )
+
+    if not gene_set_libraries:
+        raise ValueError(
+            "gene_set_libraries에 하나 이상의 라이브러리가 필요합니다."
+        )
+
+    validated_libraries = {}
+
+    for library_key, library_name in gene_set_libraries.items():
+
+        library_key = _require_string(
+            library_key,
+            "gene_set_libraries의 키",
+        )
+
+        library_name = _require_string(
+            library_name,
+            f"gene_set_libraries.{library_key}",
+        )
+
+        validated_libraries[library_key] = library_name
+
+    # --------------------------------------------------------
+    # 5. Output directory
     # --------------------------------------------------------
 
     output = _require_mapping(
@@ -277,7 +353,7 @@ def load_config(
     )
 
     # --------------------------------------------------------
-    # 5. 검증된 설정 반환
+    # 6. Return validated configuration
     # --------------------------------------------------------
 
     return {
@@ -296,6 +372,10 @@ def load_config(
             "padj_threshold": padj_threshold,
             "log2fc_threshold": log2fc_threshold,
         },
+        "enrichment": {
+            "fdr_threshold": fdr_threshold,
+            "gene_set_libraries": validated_libraries,
+        },
         "output": {
             "directory": output_directory,
         },
@@ -308,13 +388,13 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(
-        description="GEO 분석 설정 파일 검증"
+        description="GEO analysis configuration validator"
     )
 
     parser.add_argument(
         "--config",
         required=True,
-        help="분석 설정 JSON 파일",
+        help="Path to dataset configuration JSON",
     )
 
     args = parser.parse_args()
@@ -325,12 +405,25 @@ if __name__ == "__main__":
     print(f"Dataset: {settings['dataset']['accession']}")
     print(f"Organism: {settings['dataset']['organism']}")
     print(f"Input files: {len(settings['input']['files'])}")
+
     print(
         "Adjusted p-value threshold:",
         settings["analysis"]["padj_threshold"],
     )
+
     print(
         "Log2FC threshold:",
         settings["analysis"]["log2fc_threshold"],
     )
+
+    print(
+        "Enrichment FDR threshold:",
+        settings["enrichment"]["fdr_threshold"],
+    )
+
+    print(
+        "Gene set libraries:",
+        settings["enrichment"]["gene_set_libraries"],
+    )
+
     print(f"Output: {settings['output']['directory']}")

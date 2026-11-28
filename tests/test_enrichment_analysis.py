@@ -536,11 +536,14 @@ def test_analysis_combinations(saved_reports):
 # 14. 실제 DEG 파일과 원본 데이터 일관성 검증
 # ============================================================
 
+
 @pytest.mark.parametrize(
     "dataset",
     list(ea.DATA_FILES),
 )
 def test_deg_input_consistency(dataset):
+    """표준화된 DEG 데이터와 저장된 결과의 일관성을 검증한다."""
+
     full_df = load_deg_data(
         ea.DATA_FILES[dataset]
     )
@@ -556,36 +559,42 @@ def test_deg_input_consistency(dataset):
     }
 
     for group, suffix in ea.GENE_GROUPS.items():
+
         path = (
             ea.DEG_DIR
-            / f"{dataset}_{suffix}.csv"
+            / dataset
+            / f"{suffix}.csv"
+        )
+
+        assert path.exists(), (
+            f"DEG 결과 파일이 없습니다: {path}"
         )
 
         saved = pd.read_csv(path)
         expected = expected_groups[group]
 
+        # 행 개수 비교
         assert len(saved) == len(expected)
 
-        # 결측값을 빈 문자열로 통일하고 모든 ID를 문자열로 변환해
-        # 문자열과 NaN/NA가 섞인 상태에서 정렬되는 문제를 방지합니다.
+        # 표준화된 Ensembl ID 비교
         saved_ids = [
             "" if pd.isna(value) else str(value)
-            for value in saved["ensembl_id_original"]
+            for value in saved["ensembl_id"]
         ]
 
         expected_ids = [
             "" if pd.isna(value) else str(value)
-            for value in expected["ensembl_id_original"]
+            for value in expected["ensembl_id"]
         ]
 
         assert sorted(saved_ids) == sorted(expected_ids)
 
-        # 각 데이터셋의 모든 DEG 그룹에 대해 유전자 기호도 비교합니다.
-        assert ea.get_gene_symbols(
-            saved
-        ) == ea.get_gene_symbols(
-            expected
+        # 유전자 기호 비교
+        assert (
+            ea.get_gene_symbols(saved)
+            == ea.get_gene_symbols(expected)
         )
+
 
 
 # 15. 실제 결과 CSV 및 매핑 보고서 검증

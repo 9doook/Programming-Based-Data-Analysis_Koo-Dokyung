@@ -2,30 +2,26 @@
 """
 Universal Differential Expression Analysis Pipeline.
 
-Supports raw TSV/TSV.GZ and standardized CSV files.
-Preserves statistically significant genes even when annotations
-are missing, and saves unannotated DEGs separately.
+Loads dataset settings through config_loader.py,
+identifies significant DEGs, classifies expression changes,
+and preserves statistically significant unannotated genes.
 """
 
 from pathlib import Path
 import argparse
-import json
 
 import pandas as pd
+
+from src.config_loader import load_config
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
-RAW_DATA_DIR = PROJECT_ROOT / "data" / "raw"
-STANDARDIZED_DIR = PROJECT_ROOT / "results" / "standardized"
-DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "results" / "deg"
+DEFAULT_CONFIG_PATH = (
+    PROJECT_ROOT / "config" / "datasets" / "GSE159984.json"
+)
 
-DEFAULT_INPUT_FILES = {
-    "t2d": "GSE159984_de-t2d.tsv.gz",
-    "combined_stress": "GSE159984_de-d4pg.tsv.gz",
-    "palmitate": "GSE159984_de-d4p.tsv.gz",
-    "glucose": "GSE159984_de-d4g.tsv.gz",
-}
+DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "results" / "deg"
 
 INVALID_ANNOTATIONS = {
     "",
@@ -39,59 +35,20 @@ INVALID_ANNOTATIONS = {
 }
 
 
-def load_analysis_config(config_path=None):
-    """Load analysis thresholds and dataset input settings."""
-
-    if config_path is None:
-        return {
-            "padj_threshold": 0.05,
-            "log2fc_threshold": 0.58,
-            "datasets": list(DEFAULT_INPUT_FILES),
-            "input_dir": RAW_DATA_DIR,
-            "input_files": DEFAULT_INPUT_FILES.copy(),
-        }
-
-    config_path = Path(config_path)
-
-    if not config_path.is_absolute():
-        config_path = PROJECT_ROOT / config_path
-
-    with config_path.open("r", encoding="utf-8") as file:
-        config = json.load(file)
-
-    analysis = config.get("analysis", {})
-    input_config = config.get("input", {})
-
-    files = input_config.get("files", {})
-
-    input_dir = Path(
-        input_config.get("directory", "data/raw")
-    )
-
-    if not input_dir.is_absolute():
-        input_dir = PROJECT_ROOT / input_dir
-
-    return {
-        "padj_threshold": float(
-            analysis.get("padj_threshold", 0.05)
-        ),
-        "log2fc_threshold": float(
-            analysis.get("log2fc_threshold", 0.58)
-        ),
-        "datasets": list(files) or list(DEFAULT_INPUT_FILES),
-        "input_dir": input_dir,
-        "input_files": files or DEFAULT_INPUT_FILES.copy(),
-    }
-
-
 def clean_annotation_values(series):
-    """Convert invalid annotation placeholders to missing values."""
+    """Convert invalid annotation placeholders to ordinary NaN."""
 
     values = series.astype("string").str.strip()
 
-    return values.mask(
-        values.str.lower().isin(INVALID_ANNOTATIONS),
-        pd.NA,
+    invalid_mask = values.str.lower().isin(
+        INVALID_ANNOTATIONS
+    )
+
+    values = values.mask(invalid_mask)
+
+    return values.astype(object).where(
+        values.notna(),
+        float("nan"),
     )
 
 
@@ -99,18 +56,22 @@ def load_deg_data(file_path):
     """
     Load raw TSV/TSV.GZ or standardized CSV DEG data.
 
-    Original statistical columns are preserved where possible.
+    Normalize annotation and numerical column types.
     """
 
     file_path = Path(file_path)
 
-    if not file_path.exists():
+    if not file_path.is_file():
         raise FileNotFoundError(
             f"Input file not found: {file_path}"
         )
 
     is_tsv = (
-        file_path.suffix.lower() in {".tsv", ".gz", ".txt"}
+        file_path.suffix.lower() in {
+            ".tsv",
+            ".gz",
+            ".txt",
+        }
     )
 
     if is_tsv:
@@ -127,7 +88,7 @@ def load_deg_data(file_path):
             f"Input file is empty: {file_path}"
         )
 
-    # Support standardized column names.
+    # Standardize alternative column names.
     aliases = {
         "log2fc": "log2FoldChange",
         "base_mean": "baseMean",
@@ -135,14 +96,20 @@ def load_deg_data(file_path):
     }
 
     for source, target in aliases.items():
-        if source in df.columns and target not in df.columns:
-            df = df.rename(columns={source: target})
+        if (
+            source in df.columns
+            and target not in df.columns
+        ):
+            df = df.rename(
+                columns={source: target}
+            )
 
-    # Clean annotation placeholders.
+    # Normalize annotation values.
     annotation_columns = [
         "short_id",
         "gene_symbol",
         "ensembl_id",
+        "ensembl_id_original",
         "gene_id",
         "description",
         "biotype",
@@ -150,11 +117,32 @@ def load_deg_data(file_path):
 
     for column in annotation_columns:
         if column in df.columns:
-            df[column] = clean_annotation_values(df[column])
+            df[column] = clean_annotation_values(
+                df[column]
+            )
 
-    # Preserve the original Ensembl identifier column
-    # expected by the previous analysis and test modules.
+    # Normalize numerical columns.
+    numeric_columns = [
+        "baseMean",
+        "base_mean",
+        "log2FoldChange",
+        "log2fc",
+        "lfcSE",
+        "stat",
+        "pvalue",
+        "padj",
+    ]
+
+    for column in numeric_columns:
+        if column in df.columns:
+            df[column] = pd.to_numeric(
+                df[column],
+                errors="coerce",
+            ).astype("float64")
+
+    # Preserve original Ensembl identifiers.
     if "ensembl_id_original" not in df.columns:
+
         if "ensembl_id" in df.columns:
             df.insert(
                 0,
@@ -165,7 +153,7 @@ def load_deg_data(file_path):
             df.insert(
                 0,
                 "ensembl_id_original",
-                pd.NA,
+                float("nan"),
             )
 
     return df
@@ -197,11 +185,13 @@ def filter_deg(
     """
     Identify significant, upregulated and downregulated genes.
 
-    Rows without gene annotations are not removed here.
+    Rows without gene annotations are retained.
     """
 
     if "padj" not in df.columns:
-        raise ValueError("Required column missing: padj")
+        raise ValueError(
+            "Required column missing: padj"
+        )
 
     log2fc_column = get_log2fc_column(df)
 
@@ -237,7 +227,9 @@ def filter_deg(
 
 
 def get_unannotated_mask(df):
-    """Identify rows missing both gene symbol and Ensembl ID."""
+    """
+    Identify rows missing both gene symbol and Ensembl ID.
+    """
 
     symbol_column = next(
         (
@@ -258,14 +250,26 @@ def get_unannotated_mask(df):
             df[symbol_column]
         ).isna()
 
-    if "ensembl_id" not in df.columns:
+    ensembl_column = next(
+        (
+            column
+            for column in [
+                "ensembl_id",
+                "ensembl_id_original",
+            ]
+            if column in df.columns
+        ),
+        None,
+    )
+
+    if ensembl_column is None:
         ensembl_missing = pd.Series(
             True,
             index=df.index,
         )
     else:
         ensembl_missing = clean_annotation_values(
-            df["ensembl_id"]
+            df[ensembl_column]
         ).isna()
 
     return symbol_missing & ensembl_missing
@@ -273,26 +277,32 @@ def get_unannotated_mask(df):
 
 def analyze_dataset(
     dataset_name,
-    input_dir=RAW_DATA_DIR,
+    input_dir=None,
     output_dir=DEFAULT_OUTPUT_DIR,
     padj_threshold=0.05,
     log2fc_threshold=0.58,
     input_filename=None,
 ):
-    """Analyze one dataset and save all DEG results."""
+    """Analyze one dataset and save DEG results."""
 
     print(f"\n[ANALYSIS] {dataset_name}")
 
-    input_dir = Path(input_dir)
-    output_dir = Path(output_dir)
-
     if input_filename is None:
-        input_filename = DEFAULT_INPUT_FILES.get(
-            dataset_name,
-            f"{dataset_name}.tsv.gz",
+        raise ValueError(
+            f"Input filename must be provided for {dataset_name}."
         )
 
-    input_path = input_dir / input_filename
+    input_filename = Path(input_filename)
+
+    if input_filename.is_absolute():
+        input_path = input_filename
+    else:
+        if input_dir is None:
+            raise ValueError(
+                "input_dir is required for relative input filenames."
+            )
+
+        input_path = Path(input_dir) / input_filename
 
     df = load_deg_data(input_path)
 
@@ -302,12 +312,14 @@ def analyze_dataset(
         log2fc_threshold,
     )
 
-    # Save results using the original output structure.
+    output_dir = Path(output_dir)
+
     output_dir.mkdir(
         parents=True,
         exist_ok=True,
     )
 
+    # Save DEG results using the existing output structure.
     significant.to_csv(
         output_dir / f"{dataset_name}_all_deg.csv",
         index=False,
@@ -323,8 +335,10 @@ def analyze_dataset(
         index=False,
     )
 
-    # Preserve statistically significant but unannotated rows.
-    unannotated_mask = get_unannotated_mask(significant)
+    # Preserve significant but unannotated genes.
+    unannotated_mask = get_unannotated_mask(
+        significant
+    )
 
     unannotated_deg = significant.loc[
         unannotated_mask
@@ -367,34 +381,67 @@ def analyze_dataset(
     return summary
 
 
+def load_analysis_config(config_path=None):
+    """
+    Backward-compatible wrapper.
+
+    All actual configuration loading and validation
+    are delegated to config_loader.py.
+    """
+
+    settings = load_config(
+        config_path or DEFAULT_CONFIG_PATH
+    )
+
+    return {
+        "padj_threshold": settings["analysis"]["padj_threshold"],
+        "log2fc_threshold": settings["analysis"]["log2fc_threshold"],
+        "datasets": list(settings["input"]["files"]),
+        "input_dir": settings["input"]["directory"],
+        "input_files": {
+            name: item["filename"]
+            for name, item in settings["input"]["files"].items()
+        },
+        "output_dir": settings["output"]["directory"],
+        "settings": settings,
+    }
+
+
 def analyze_all_datasets(
     config_path=None,
-    output_dir=DEFAULT_OUTPUT_DIR,
+    output_dir=None,
 ):
-    """Run DEG analysis across all configured datasets."""
+    """Run DEG analysis across all datasets in the JSON config."""
 
-    config = load_analysis_config(config_path)
+    settings = load_config(
+        config_path or DEFAULT_CONFIG_PATH
+    )
+
+    input_config = settings["input"]
+    analysis_config = settings["analysis"]
+
+    # Use JSON output directory unless explicitly overridden.
+    if output_dir is None:
+        output_dir = settings["output"]["directory"]
+
+    output_dir = Path(output_dir)
 
     summaries = []
 
-    for dataset_name in config["datasets"]:
+    for dataset_name, file_info in input_config["files"].items():
 
         summary = analyze_dataset(
             dataset_name=dataset_name,
-            input_dir=config["input_dir"],
-            input_filename=config["input_files"].get(
-                dataset_name
-            ),
+            input_filename=file_info["path"],
             output_dir=output_dir,
-            padj_threshold=config["padj_threshold"],
-            log2fc_threshold=config["log2fc_threshold"],
+            padj_threshold=analysis_config["padj_threshold"],
+            log2fc_threshold=analysis_config["log2fc_threshold"],
         )
 
         summaries.append(summary)
 
     summary_df = pd.DataFrame(summaries)
 
-    output_dir = Path(output_dir)
     output_dir.mkdir(
         parents=True,
         exist_ok=True,
@@ -408,6 +455,7 @@ def analyze_all_datasets(
     )
 
     print("\n[COMPLETE] DEG analysis finished.")
+    print(f"Dataset: {settings['dataset']['accession']}")
     print(f"Datasets analyzed: {len(summaries)}")
     print(f"Summary saved: {summary_path}")
 
@@ -416,19 +464,19 @@ def analyze_all_datasets(
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Universal DEG analysis pipeline"
+        description="Universal GEO DEG analysis pipeline"
     )
 
     parser.add_argument(
         "--config",
-        default=None,
+        default=str(DEFAULT_CONFIG_PATH),
         help="Path to dataset configuration JSON",
     )
 
     parser.add_argument(
         "--output",
-        default=str(DEFAULT_OUTPUT_DIR),
-        help="Output directory",
+        default=None,
+        help="Optional output directory override",
     )
 
     args = parser.parse_args()

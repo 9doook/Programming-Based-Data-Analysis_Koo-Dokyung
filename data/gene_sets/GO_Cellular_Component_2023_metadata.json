@@ -1,0 +1,9 @@
+{
+  "library_name": "GO_Cellular_Component_2023",
+  "source": "Enrichr",
+  "organism": "Human",
+  "downloaded_at_utc": "2026-11-25T16:52:09.463638+00:00",
+  "gseapy_version": "1.3.2",
+  "term_count": 472,
+  "sha256": "aa994f17c4e2bf0ffe7eabc5cedbd132da109cf4b728c9bb545d39ac1f5300c5"
+}
