@@ -32,6 +32,7 @@ from src import visualize_deg as viz
     "dataset_name",
     list(DATA_FILES),
 )
+@pytest.mark.integration
 def test_volcano_classification(dataset_name):
     """기존 DEG 분석 결과와 시각화 분류 결과를 비교한다."""
 
@@ -465,6 +466,7 @@ def test_combined_volcano(monkeypatch):
 # 7. 실제 그래프 파일 생성 검증
 # ========================================
 
+@pytest.mark.integration
 def test_visualization_output(monkeypatch, tmp_path):
     """전체 시각화 코드를 실행하고 14개 파일 생성을 검증한다."""
 

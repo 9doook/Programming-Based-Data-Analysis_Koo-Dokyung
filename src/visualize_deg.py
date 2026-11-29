@@ -9,6 +9,8 @@ GSE159984 차등 발현 유전자(DEG) 시각화
 5. 모든 그래프를 PNG 및 PDF 형식으로 저장
 """
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import matplotlib
@@ -31,6 +33,7 @@ from src.analyze_deg import (
     load_deg_data,
     filter_deg,
 )
+from src.config_loader import load_config
 
 
 # ========================================
@@ -269,8 +272,12 @@ def prepare_volcano_data(file_path):
         -np.log10(plot_padj)
     )
 
-    # 기존 DEG 선별 함수 재사용
-    _, upregulated, downregulated = filter_deg(df)
+    # Reuse the DEG selector with the thresholds from the active config.
+    _, upregulated, downregulated = filter_deg(
+        df,
+        padj_threshold=PADJ_THRESHOLD,
+        log2fc_threshold=LOG2FC_THRESHOLD,
+    )
 
     # 기본 상태: 선별 기준 미충족
     df["regulation"] = "Not selected"
@@ -669,8 +676,41 @@ def plot_combined_volcano(dataframes):
 # 9. 전체 시각화 실행
 # ========================================
 
-def main():
+def _configure_from_config(config_path):
+    """Apply dataset-specific paths and thresholds from a JSON config."""
+    global DATA_FILES, DEG_DIR, PLOT_DIR
+    global PADJ_THRESHOLD, LOG2FC_THRESHOLD, DATASET_LABELS
+
+    settings = load_config(config_path)
+    DATA_FILES = {
+        name: item["path"]
+        for name, item in settings["input"]["files"].items()
+    }
+    DEG_DIR = Path(settings["output"]["directory"])
+    PLOT_DIR = DEG_DIR.parent / "plots"
+    PADJ_THRESHOLD = settings["analysis"]["padj_threshold"]
+    LOG2FC_THRESHOLD = settings["analysis"]["log2fc_threshold"]
+
+    known_labels = {
+        "t2d": "Type 2 Diabetes",
+        "combined_stress": "Glucose + Palmitate",
+        "palmitate": "Palmitate",
+        "glucose": "Glucose",
+    }
+    DATASET_LABELS = {
+        name: known_labels.get(
+            name,
+            name.replace("_", " ").title(),
+        )
+        for name in DATA_FILES
+    }
+
+
+def main(config_path=None):
     """전체 DEG 시각화 작업을 실행한다."""
+
+    if config_path is not None:
+        _configure_from_config(config_path)
 
     print(
         "[START] DEG visualization"
@@ -705,23 +745,21 @@ def main():
             excluded,
         )
 
-    # 복합 스트레스 확대 그래프
-    print(
-        "\n[PLOT] Combined stress zoomed volcano"
-    )
+    # 복합 스트레스 조건이 포함된 경우 확대 그래프 생성
+    if "combined_stress" in dataframes:
+        print(
+            "\n[PLOT] Combined stress zoomed volcano"
+        )
+        plot_zoomed_volcano(
+            dataframes["combined_stress"]
+        )
 
-    plot_zoomed_volcano(
-        dataframes["combined_stress"]
-    )
-
-    # 통합 Volcano plot
-    print(
-        "\n[PLOT] Comparative volcano plots"
-    )
-
-    plot_combined_volcano(
-        dataframes
-    )
+    # 네 개 조건이 있을 때 공통 축 통합 그래프 생성
+    if len(dataframes) == 4:
+        print(
+            "\n[PLOT] Comparative volcano plots"
+        )
+        plot_combined_volcano(dataframes)
 
     print(
         "\n[COMPLETE] DEG visualization finished."

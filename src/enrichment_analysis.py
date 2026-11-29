@@ -83,8 +83,9 @@ GENE_SET_LIBRARIES = dict(
 
 def get_dataset_paths(config):
     """Build standardized input paths and DEG output paths from config."""
-    standardized_dir = PROJECT_ROOT / "results" / "standardized"
-    deg_dir = Path(config["output"]["directory"])
+    output_dir = Path(config["output"]["directory"])
+    standardized_dir = output_dir.parent / "standardized"
+    deg_dir = output_dir
 
     standardized_files = {
         dataset: standardized_dir / f"{dataset}.csv"

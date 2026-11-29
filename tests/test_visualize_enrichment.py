@@ -532,6 +532,7 @@ def test_draw_empty_dotplot(sample_data):
     "dataset, group, library",
     COMBINATIONS,
 )
+@pytest.mark.integration
 def test_saved_enrichment_data(
     dataset,
     group,
@@ -612,6 +613,7 @@ def test_saved_enrichment_data(
 # 7. 개별 그래프 검증
 # ============================================================
 
+@pytest.mark.integration
 def test_individual_enrichment(
     captured_figures,
 ):
@@ -660,6 +662,7 @@ def test_individual_enrichment(
     )
 
 
+@pytest.mark.integration
 def test_individual_empty_enrichment(
     captured_figures,
     summary,
@@ -718,6 +721,7 @@ def test_individual_empty_enrichment(
     "library",
     list(viz.GENE_SET_LIBRARIES),
 )
+@pytest.mark.integration
 def test_library_comparison(
     library,
     captured_figures,
@@ -815,6 +819,7 @@ def test_library_comparison(
 # 9. 요약 데이터 검증
 # ============================================================
 
+@pytest.mark.integration
 def test_summary_combinations(summary):
     """48개 분석 조합과 빈 결과 개수를 검증한다."""
 
@@ -860,6 +865,7 @@ def test_summary_combinations(summary):
         "nonfinite_count",
     ],
 )
+@pytest.mark.integration
 def test_invalid_summary(
     summary,
     tmp_path,
@@ -936,6 +942,7 @@ def test_invalid_summary(
     "independent_y",
     [False, True],
 )
+@pytest.mark.integration
 def test_summary_plot(
     summary,
     captured_figures,
@@ -1102,6 +1109,7 @@ def test_save_figure(
 # 12. 전체 시각화 파이프라인 검증
 # ============================================================
 
+@pytest.mark.integration
 def test_main_rejects_inconsistent_results(
     summary,
     tmp_path,
@@ -1137,6 +1145,7 @@ def test_main_rejects_inconsistent_results(
     assert not list(tmp_path.glob("*.pdf"))
 
 
+@pytest.mark.integration
 def test_complete_visualization_pipeline(
     summary,
     tmp_path,

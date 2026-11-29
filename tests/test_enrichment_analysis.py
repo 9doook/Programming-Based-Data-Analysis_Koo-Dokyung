@@ -490,6 +490,7 @@ def saved_reports():
 # 13. 전체 분석 조합 검증
 # ============================================================
 
+@pytest.mark.integration
 def test_analysis_combinations(saved_reports):
     summary, mapping = saved_reports
 
@@ -541,6 +542,7 @@ def test_analysis_combinations(saved_reports):
     "dataset",
     list(ea.DATA_FILES),
 )
+@pytest.mark.integration
 def test_deg_input_consistency(dataset):
     """표준화된 DEG 데이터와 저장된 결과의 일관성을 검증한다."""
 
@@ -608,6 +610,7 @@ def test_deg_input_consistency(dataset):
         ea.GENE_SET_LIBRARIES,
     )),
 )
+@pytest.mark.integration
 def test_saved_enrichment_results(
     dataset,
     group,

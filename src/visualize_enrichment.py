@@ -29,6 +29,7 @@ from src.enrichment_analysis import (
     GENE_SET_LIBRARIES,
     GENE_GROUPS,
 )
+from src.config_loader import load_config
 
 
 # ============================================================
@@ -644,11 +645,16 @@ def plot_library_comparison(library):
     else:
         x_limit = 0.1
 
-    # 긴 항목 이름을 위한 공간 확보
+    # Preserve the original 2x2 layout for four datasets, but also
+    # support configurations with a different number of datasets.
+    dataset_count = len(DATASET_LABELS)
+    ncols = 2 if dataset_count > 1 else 1
+    nrows = int(np.ceil(dataset_count / ncols))
     fig, axes = plt.subplots(
-        2,
-        2,
-        figsize=(19, 15),
+        nrows,
+        ncols,
+        figsize=(9.5 * ncols, 7.5 * nrows),
+        squeeze=False,
     )
 
     fig.subplots_adjust(
@@ -667,10 +673,14 @@ def plot_library_comparison(library):
         y=0.98,
     )
 
+    panel_labels = [
+        chr(ord("A") + index)
+        for index in range(dataset_count)
+    ]
     for ax, dataset, panel in zip(
         axes.flat,
         DATASET_LABELS,
-        ("A", "B", "C", "D"),
+        panel_labels,
     ):
 
         plot_df = plot_results[dataset]
@@ -700,6 +710,9 @@ def plot_library_comparison(library):
             fontweight="bold",
             pad=12,
         )
+
+    for ax in list(axes.flat)[dataset_count:]:
+        ax.set_visible(False)
 
     # 모든 패널에 동일한 색상 척도 적용
     if valid_frames:
@@ -859,11 +872,15 @@ def plot_enrichment_summary(
     x_positions = np.arange(len(datasets))
     bar_width = 0.24
 
+    library_count = len(LIBRARY_LABELS)
+    ncols = 2 if library_count > 1 else 1
+    nrows = int(np.ceil(library_count / ncols))
     fig, axes = plt.subplots(
-        2,
-        2,
-        figsize=(14, 9),
+        nrows,
+        ncols,
+        figsize=(7 * ncols, 4.5 * nrows),
         sharey=not independent_y,
+        squeeze=False,
     )
 
     fig.subplots_adjust(
@@ -999,6 +1016,9 @@ def plot_enrichment_summary(
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
 
+    for ax in list(axes.flat)[library_count:]:
+        ax.set_visible(False)
+
     handles, labels = (
         axes.flat[0].get_legend_handles_labels()
     )
@@ -1053,7 +1073,71 @@ def plot_enrichment_summary(
 # 12. 전체 시각화 실행
 # ============================================================
 
-def main():
+def _configure_from_config(config_path):
+    """Apply dataset, library, and output settings from a JSON config."""
+    global ENRICHMENT_DIR, ENRICHMENT_FDR
+    global GENE_SET_LIBRARIES, GENE_GROUPS
+    global DATASET_LABELS, DATASET_SHORT_LABELS
+    global LIBRARY_LABELS, PLOT_DIR
+
+    settings = load_config(config_path)
+    output_dir = Path(settings["output"]["directory"])
+    ENRICHMENT_DIR = output_dir.parent / "enrichment"
+    PLOT_DIR = output_dir.parent / "enrichment_plots"
+    ENRICHMENT_FDR = settings["enrichment"]["fdr_threshold"]
+    GENE_SET_LIBRARIES = dict(
+        settings["enrichment"]["gene_set_libraries"]
+    )
+    GENE_GROUPS = {
+        "all": "all_deg",
+        "upregulated": "upregulated",
+        "downregulated": "downregulated",
+    }
+
+    known_dataset_labels = {
+        "t2d": "Type 2 Diabetes",
+        "combined_stress": "Glucose + Palmitate",
+        "palmitate": "Palmitate",
+        "glucose": "Glucose",
+    }
+    known_short_labels = {
+        "t2d": "T2D",
+        "combined_stress": "Combined",
+        "palmitate": "Palmitate",
+        "glucose": "Glucose",
+    }
+    known_library_labels = {
+        "go_bp": "GO Biological Process",
+        "go_mf": "GO Molecular Function",
+        "go_cc": "GO Cellular Component",
+        "kegg": "KEGG Pathway",
+    }
+
+    dataset_names = settings["input"]["files"]
+    DATASET_LABELS = {
+        name: known_dataset_labels.get(
+            name,
+            name.replace("_", " ").title(),
+        )
+        for name in dataset_names
+    }
+    DATASET_SHORT_LABELS = {
+        name: known_short_labels.get(name, name[:12].upper())
+        for name in dataset_names
+    }
+    LIBRARY_LABELS = {
+        key: known_library_labels.get(
+            key,
+            library_name.replace("_", " "),
+        )
+        for key, library_name in GENE_SET_LIBRARIES.items()
+    }
+
+
+def main(config_path=None):
+
+    if config_path is not None:
+        _configure_from_config(config_path)
 
     PLOT_DIR.mkdir(
         parents=True,

@@ -256,6 +256,7 @@ Programming-Based-Data-Analysis/
 │       └── KEGG_2021_Human_metadata.json
 │
 ├── src/
+│   ├── run_pipeline.py
 │   ├── download_data.py
 │   ├── validate_data.py
 │   ├── standardize_data.py
@@ -266,7 +267,9 @@ Programming-Based-Data-Analysis/
 │   └── visualize_enrichment.py
 │
 ├── tests/
+│   └── conftest.py
 │
+├── pytest.ini
 ├── check_missing_deg.py
 ├── requirements.txt
 ├── .gitignore
@@ -284,70 +287,114 @@ git clone https://github.com/9doook/Programming-Based-Data-Analysis_Koo-Dokyung.
 cd Programming-Based-Data-Analysis_Koo-Dokyung
 ```
 
-### 9.2 가상환경 생성
+### 9.2 Python 가상환경 생성 및 활성화
+
+Python 3.10 이상을 권장합니다.
 
 ```bash
 python -m venv .venv
 ```
 
-Windows 환경에서 가상환경 활성화:
+Windows CMD:
 
-```bash
-.venv\Scripts\activate
+```cmd
+.venv\\Scripts\\activate
 ```
 
-### 9.3 라이브러리 설치
+macOS / Linux:
 
 ```bash
+source .venv/bin/activate
+```
+
+### 9.3 필수 라이브러리 설치
+
+```bash
+python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-### 9.4 차등 발현 분석 실행
+### 9.4 전체 분석 파이프라인 실행
 
-표준화된 입력 파일이 준비된 상태에서 다음 명령어를 실행합니다.
+다음 명령어 하나로 입력 데이터 확인 및 다운로드, 데이터 품질 검사, 표준화, DEG 분석, 시각화, GO/KEGG 풍부도 분석 및 결과 시각화를 순서대로 실행합니다.
 
 ```bash
+python -m src.run_pipeline --config config/datasets/GSE159984.json
+```
+
+- 입력 데이터가 없으면 설정 파일의 GEO 다운로드 주소에서 자동으로 다운로드합니다.
+- 유효한 입력 파일이 이미 있으면 다시 다운로드하지 않고 재사용합니다.
+- 유전자 집합 라이브러리는 저장소에 포함된 캐시를 체크섬으로 검증하여 재사용합니다.
+- 분석 중 오류가 발생하면 해당 단계와 오류 내용을 표시하고 실행을 중단합니다.
+- 실행 단계별 상태와 소요 시간은 `results/pipeline_report.json`에 기록됩니다.
+
+### 9.5 분석 결과 위치
+
+```text
+results/
+├── qc/                  # 데이터 품질 검사 보고서
+├── standardized/        # 표준화된 입력 데이터
+├── deg/                 # 전체/상향/하향 DEG 결과
+├── plots/               # DEG 시각화
+├── enrichment/          # GO 및 KEGG 분석 결과
+├── enrichment_plots/    # 경로 분석 시각화
+└── pipeline_report.json # 파이프라인 실행 기록
+```
+
+원본 GEO 데이터는 `data/raw/`에 저장되며, 생성된 결과와 원본 데이터는 `.gitignore`에 따라 GitHub 저장소에 포함되지 않습니다.
+
+### 9.6 개별 분석 모듈 실행
+
+필요한 경우 각 단계를 개별적으로 실행할 수도 있습니다. 단, 입력 데이터 및 이전 단계의 결과 파일이 준비되어 있어야 합니다.
+
+```bash
+python -m src.download_data
+python -m src.validate_data
+python -m src.standardize_data --input data/raw/GSE159984_de-t2d.tsv.gz --output results/standardized/t2d.csv
 python -m src.analyze_deg --config config/datasets/GSE159984.json
-```
-
-### 9.5 기능적 풍부도 분석 실행
-
-DEG 분석 결과와 필요한 유전자 집합 데이터가 준비된 상태에서 다음 명령어를 실행합니다.
-
-```bash
+python -m src.visualize_deg
 python -m src.enrichment_analysis --config config/datasets/GSE159984.json
+python -m src.visualize_enrichment
 ```
 
-### 9.6 자동화 테스트 실행
+## 10. 재현성 및 자동화 테스트 (Reproducibility and Testing)
+
+테스트는 데이터나 분석 결과가 아직 생성되지 않은 새 Clone 환경에서도 실행할 수 있도록 단위 테스트와 실제 데이터 기반 통합 테스트를 구분합니다.
+
+### 10.1 새로 다운로드한 환경의 기본 테스트
 
 ```bash
 python -m pytest -v
 ```
 
-## 10. 재현성 및 자동화 테스트 (Reproducibility and Testing)
+- 단위 테스트는 실제 GEO 데이터 다운로드 없이 실행합니다.
+- 실제 입력 데이터와 분석 결과가 필요한 통합 테스트는 전체 파이프라인 실행 전까지 자동으로 건너뜁니다.
+- 건너뛴 테스트는 실패로 처리되지 않으며, 실행에 필요한 파일이 없다는 이유가 표시됩니다.
 
-본 프로젝트는 분석 결과의 신뢰성과 코드의 안정성을 확보하기 위해 자동화 테스트 체계를 구축하였습니다.
+### 10.2 전체 파이프라인 실행 후 통합 테스트
 
-주요 검증 항목은 다음과 같습니다.
+먼저 9.4의 전체 파이프라인 명령어를 실행한 다음 아래 명령어를 실행합니다.
 
-- 설정 파일 로딩 및 검증
-- 데이터 다운로드 및 처리
-- 필수 컬럼 및 데이터 형식 검사
-- 차등 발현 유전자 선별 기준 검증
-- 상향 및 하향 조절 유전자 분류
-- 결측 유전자 주석 처리
-- DEG 결과 파일의 일관성 검증
-- 기능적 풍부도 분석 입력 검증
-- 시각화 결과 및 분류 검증
-- 예외 상황 및 잘못된 데이터 처리
+```bash
+python -m pytest -v
+```
 
-### 최종 테스트 결과
+필요한 원본 데이터와 결과 파일이 모두 존재하면 단위 테스트와 통합 테스트를 함께 실행합니다.
 
-**235 passed**
+### 10.3 주요 검증 항목
 
-최신 코드와 테스트 파일을 새로운 Git 저장소로 복제한 환경에서도 전체 자동화 테스트가 통과하였습니다.
+- 설정 파일 로딩 및 경로 검증
+- GEO 데이터 다운로드 및 gzip 무결성 검사
+- 필수 컬럼 및 수치 데이터 형식 검사
+- 결측값 및 중복 유전자 처리
+- DEG 선별 기준과 발현 방향 분류
+- 주석이 없는 유전자 보존
+- DEG 결과와 표준화 입력 데이터의 일관성
+- GO 및 KEGG 분석 조합과 결과 파일 검증
+- Volcano plot 및 enrichment 시각화 검증
+- 오류 및 잘못된 입력에 대한 예외 처리
 
-이를 통해 프로젝트의 주요 분석 기능과 결과 파일의 일관성을 검증하였습니다.
+현재 자동화 테스트는 총 238개입니다. 새 Clone 환경에서 전체 파이프라인 실행 전에는 데이터 의존성이 없는 110개 단위 테스트가 실행되고, 128개 통합 테스트는 성공한 파이프라인 보고서가 생성될 때까지 자동으로 건너뜁니다. 전체 파이프라인 실행 후에는 238개 테스트를 모두 실행할 수 있습니다. 실제 최종 통과 결과는 실행 환경과 함께 별도로 기록합니다.
 
 ## 11. 연구의 한계 및 해석상의 주의점 (Limitations)
 

@@ -86,7 +86,9 @@ def load_deg_file(file_path):
 def inspect_file(label, filename):
     """개별 DEG 파일의 데이터 품질을 검사한다."""
 
-    file_path = DATA_DIR / filename
+    file_path = Path(filename)
+    if not file_path.is_absolute():
+        file_path = DATA_DIR / file_path
 
     if not file_path.exists():
         raise FileNotFoundError(
@@ -133,7 +135,7 @@ def inspect_file(label, filename):
 
     report = {
         "label": label,
-        "filename": filename,
+        "filename": file_path.name,
         "total_rows": int(len(df)),
         "total_columns": int(len(df.columns)),
 

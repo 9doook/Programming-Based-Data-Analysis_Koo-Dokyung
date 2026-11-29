@@ -341,6 +341,25 @@ def analyze_dataset(
         exist_ok=True,
     )
 
+    # Save flat DEG files for visualization and backward compatibility.
+    significant.to_csv(
+        output_dir / f"{dataset_name}_all_deg.csv",
+        index=False,
+    )
+
+    upregulated.to_csv(
+        output_dir / f"{dataset_name}_upregulated.csv",
+        index=False,
+    )
+
+    downregulated.to_csv(
+        output_dir / f"{dataset_name}_downregulated.csv",
+        index=False,
+    )
+
+
+
+
     # Save each dataset's DEG results in its own directory.
     # This structure is shared by enrichment_analysis.py and its tests:
     # results/deg/<dataset_name>/{all_deg,upregulated,downregulated}.csv
