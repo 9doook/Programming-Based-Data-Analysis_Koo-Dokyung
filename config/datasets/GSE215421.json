@@ -1,0 +1,37 @@
+{
+    "dataset": {
+        "accession": "GSE215421",
+        "title": "IVF vs NIFT",
+        "organism": "Homo sapiens"
+    },
+    "input": {
+        "type": "precomputed_deg",
+        "directory": "data/raw/GSE215421",
+        "base_url": "https://ftp.ncbi.nlm.nih.gov/geo/series/GSE215nnn/GSE215421/suppl/",
+        "files": {
+            "ivf_vs_nift": "GSE215421_DESeq2_IVF_v_NIFT_results-genelist.csv.gz"
+        },
+        "column_mapping": {
+            "gene": "ensembl_id",
+            "symbol": "gene_symbol"
+        },
+        "missing_statistics_policy": "exclude_and_save",
+        "duplicate_symbol_policy": "preserve_unique_ensembl"
+    },
+    "analysis": {
+        "padj_threshold": 0.05,
+        "log2fc_threshold": 0.58
+    },
+    "enrichment": {
+        "fdr_threshold": 0.05,
+        "gene_set_libraries": {
+            "go_bp": "GO_Biological_Process_2023",
+            "go_mf": "GO_Molecular_Function_2023",
+            "go_cc": "GO_Cellular_Component_2023",
+            "kegg": "KEGG_2021_Human"
+        }
+    },
+    "output": {
+        "directory": "results/GSE215421/deg"
+    }
+}

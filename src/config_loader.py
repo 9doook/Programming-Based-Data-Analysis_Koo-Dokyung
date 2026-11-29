@@ -239,6 +239,18 @@ def load_config(
             "path": file_path,
         }
 
+    column_mapping = _require_mapping(input_config.get("column_mapping", {}), "input.column_mapping")
+    allowed = {"gene_symbol", "ensembl_id", "log2fc", "pvalue", "padj", "base_mean", "description", "biotype"}
+    if any(not isinstance(k, str) or not k.strip() or not isinstance(v, str) or v not in allowed for k, v in column_mapping.items()):
+        raise ValueError("Invalid input.column_mapping")
+    if len(set(column_mapping.values())) != len(column_mapping):
+        raise ValueError("Duplicate column mapping targets")
+    missing_policy = input_config.get("missing_statistics_policy", "error")
+    duplicate_policy = input_config.get("duplicate_symbol_policy", "error")
+    if missing_policy not in ("error", "exclude_and_save"):
+        raise ValueError("Invalid missing_statistics_policy")
+    if duplicate_policy not in ("error", "preserve_unique_ensembl"):
+        raise ValueError("Invalid duplicate_symbol_policy")
     base_url = input_config.get("base_url")
 
     if base_url is not None:
@@ -367,6 +379,9 @@ def load_config(
             "directory": input_directory,
             "base_url": base_url,
             "files": resolved_files,
+            "column_mapping": column_mapping,
+            "missing_statistics_policy": missing_policy,
+            "duplicate_symbol_policy": duplicate_policy,
         },
         "analysis": {
             "padj_threshold": padj_threshold,

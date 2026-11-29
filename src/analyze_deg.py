@@ -13,6 +13,7 @@ import argparse
 import pandas as pd
 
 from src.config_loader import load_config
+from src.standardize_data import build_column_mapping, read_deg_file
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -52,7 +53,7 @@ def clean_annotation_values(series):
     )
 
 
-def load_deg_data(file_path):
+def load_deg_data(file_path, **options):
     """
     Load raw TSV/TSV.GZ or standardized CSV DEG data.
 
@@ -66,43 +67,23 @@ def load_deg_data(file_path):
             f"Input file not found: {file_path}"
         )
 
-    is_tsv = (
-        file_path.suffix.lower() in {
-            ".tsv",
-            ".gz",
-            ".txt",
-        }
-    )
+    df = read_deg_file(file_path)
+    if options:
+        from src.standardize_data import prepare_configured_input
+        df, _ = prepare_configured_input(df, **options)
 
-    if is_tsv:
-        df = pd.read_csv(
-            file_path,
-            sep="\t",
-            compression="infer",
-        )
-    else:
-        df = pd.read_csv(file_path)
-
-    if df.empty:
-        raise ValueError(
-            f"Input file is empty: {file_path}"
-        )
-
-    # Standardize alternative column names.
-    aliases = {
+    # Share the standardizer's aliases while retaining legacy output names
+    # and all input rows (including rows with missing annotations).
+    legacy_names = {
         "log2fc": "log2FoldChange",
         "base_mean": "baseMean",
         "gene_symbol": "short_id",
     }
-
-    for source, target in aliases.items():
-        if (
-            source in df.columns
-            and target not in df.columns
-        ):
-            df = df.rename(
-                columns={source: target}
-            )
+    mapping = build_column_mapping(df.columns)
+    df = df.rename(columns={
+        source: legacy_names.get(target, target)
+        for source, target in mapping.items()
+    })
 
     # Normalize annotation values.
     annotation_columns = [
@@ -282,6 +263,7 @@ def analyze_dataset(
     padj_threshold=0.05,
     log2fc_threshold=0.58,
     input_filename=None,
+    input_options=None,
 ):
     """Analyze one dataset and save DEG results."""
 
@@ -304,7 +286,7 @@ def analyze_dataset(
 
         input_path = Path(input_dir) / input_filename
 
-    df = load_deg_data(input_path)
+    df = load_deg_data(input_path, **(input_options or {}))
 
     significant, upregulated, downregulated = filter_deg(
         df,
@@ -468,11 +450,13 @@ def analyze_all_datasets(
 
     summaries = []
 
+    from src.standardize_data import input_options
     for dataset_name, file_info in input_config["files"].items():
 
         summary = analyze_dataset(
             dataset_name=dataset_name,
             input_filename=file_info["path"],
+            input_options=input_options(input_config),
             output_dir=output_dir,
             padj_threshold=analysis_config["padj_threshold"],
             log2fc_threshold=analysis_config["log2fc_threshold"],

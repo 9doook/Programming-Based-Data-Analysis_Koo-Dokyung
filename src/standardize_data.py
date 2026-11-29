@@ -64,14 +64,16 @@ def build_column_mapping(columns: Iterable[object]) -> dict:
 
 
 def read_deg_file(file_path: str | Path) -> pd.DataFrame:
-    """Read a TSV or compressed TSV file."""
+    """Read CSV or TSV (including gzip-compressed files)."""
     file_path = Path(file_path)
 
     if not file_path.is_file():
         raise FileNotFoundError(f"데이터 파일을 찾을 수 없습니다: {file_path}")
 
     try:
-        data = pd.read_csv(file_path, sep="\t", compression="infer")
+        name = file_path.name.lower()
+        separator = "," if name.endswith((".csv", ".csv.gz")) else "\t"
+        data = pd.read_csv(file_path, sep=separator, compression="infer")
     except Exception as error:
         raise ValueError(f"데이터 파일을 읽을 수 없습니다: {error}") from error
 
@@ -79,6 +81,37 @@ def read_deg_file(file_path: str | Path) -> pd.DataFrame:
         raise ValueError("입력 데이터가 비어 있습니다.")
 
     return data
+
+
+def input_options(settings):
+    return {k: settings[k] for k, default in (
+        ("column_mapping", {}), ("missing_statistics_policy", "error"),
+        ("duplicate_symbol_policy", "error")) if settings.get(k, default) != default}
+
+
+def prepare_configured_input(data, column_mapping=None, missing_statistics_policy="error", duplicate_symbol_policy="error"):
+    """Map explicit source names, then apply opt-in row exclusion. Preserve original audit rows."""
+    mapping = column_mapping or {}
+    if not set(mapping).issubset(data.columns):
+        raise ValueError(f"Missing explicitly mapped columns: {set(mapping)-set(data.columns)}")
+    mapped = data.rename(columns=mapping)
+    aliases = build_column_mapping(mapped.columns)
+    mapped = mapped.rename(columns=aliases)
+    if not REQUIRED_STAT_COLUMNS.issubset(mapped.columns):
+        raise ValueError("Required statistics missing")
+    excluded = data.iloc[0:0].copy()
+    if missing_statistics_policy == "exclude_and_save":
+        stats = mapped[["log2fc", "pvalue", "padj"]].apply(pd.to_numeric, errors="coerce")
+        valid = np.isfinite(stats).all(axis=1) & stats["pvalue"].between(0,1) & stats["padj"].between(0,1)
+        excluded = data.loc[~valid].copy()
+        mapped = mapped.loc[valid].copy()
+    if duplicate_symbol_policy == "preserve_unique_ensembl":
+        if "ensembl_id" not in mapped:
+            raise ValueError("Unique Ensembl IDs required")
+        ids = _clean_annotation_column(mapped["ensembl_id"])
+        if ids.isna().any() or ids.duplicated().any() or not ids.str.fullmatch(r"ENSG[0-9]+(?:\.[0-9]+)?").all():
+            raise ValueError("Missing, invalid or duplicate Ensembl IDs")
+    return mapped, excluded
 
 
 def _clean_annotation_column(series: pd.Series) -> pd.Series:
@@ -143,7 +176,7 @@ def _order_columns(data: pd.DataFrame) -> pd.DataFrame:
     return data[ordered + remaining].reset_index(drop=True)
 
 
-def split_annotation_rows(data: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+def split_annotation_rows(data: pd.DataFrame, duplicate_symbol_policy="error") -> tuple[pd.DataFrame, pd.DataFrame]:
     """
     Return (annotated_rows, unannotated_rows).
 
@@ -166,7 +199,7 @@ def split_annotation_rows(data: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFram
     if annotated["gene_symbol"].notna().any():
         valid_symbols = annotated["gene_symbol"].dropna()
         duplicates = valid_symbols[valid_symbols.duplicated()].unique().tolist()
-        if duplicates:
+        if duplicates and duplicate_symbol_policy != "preserve_unique_ensembl":
             raise ValueError(
                 f"중복된 유전자 기호가 발견되었습니다: {duplicates[:10]}"
             )
@@ -194,6 +227,7 @@ def standardize_deg_file(
     input_path: str | Path,
     output_path: str | Path | None = None,
     unannotated_dir: str | Path | None = None,
+    **options,
 ) -> pd.DataFrame:
     """
     Read, standardize, and save a DEG file.
@@ -202,12 +236,21 @@ def standardize_deg_file(
     <unannotated_dir>/<output_stem>_unannotated.csv
     """
     data = read_deg_file(input_path)
-    standardized, unannotated = split_annotation_rows(data)
+    excluded = data.iloc[0:0].copy()
+    if options:
+        data, excluded = prepare_configured_input(data, **options)
+    standardized, unannotated = split_annotation_rows(data, options.get("duplicate_symbol_policy", "error"))
+    standardized.attrs["excluded_statistics_count"] = len(excluded)
+    standardized.attrs["raw_row_count"] = len(data) + len(excluded)
 
     if output_path is not None:
         output_path = Path(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         standardized.to_csv(output_path, index=False)
+        if options.get("missing_statistics_policy") == "exclude_and_save":
+            audit_dir = output_path.parent / "excluded_statistics"
+            audit_dir.mkdir(parents=True, exist_ok=True)
+            excluded.to_csv(audit_dir / f"{output_path.stem}_excluded_statistics.csv", index=False)
 
         if unannotated_dir is None:
             unannotated_dir = output_path.parent / "unannotated"

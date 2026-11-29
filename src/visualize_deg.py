@@ -217,11 +217,11 @@ def plot_deg_counts():
 # 4. Volcano plot 데이터 준비
 # ========================================
 
-def prepare_volcano_data(file_path):
+def prepare_volcano_data(file_path, **options):
     """Volcano plot에 사용할 전체 데이터를 준비한다."""
 
     df = load_deg_data(
-        file_path
+        file_path, **options
     ).copy()
 
     # 유효한 수치형 데이터 확인
@@ -709,8 +709,11 @@ def _configure_from_config(config_path):
 def main(config_path=None):
     """전체 DEG 시각화 작업을 실행한다."""
 
+    options = {}
     if config_path is not None:
         _configure_from_config(config_path)
+        from src.standardize_data import input_options
+        options = input_options(load_config(config_path)["input"])
 
     print(
         "[START] DEG visualization"
@@ -734,7 +737,7 @@ def main(config_path=None):
         )
 
         df, excluded = (
-            prepare_volcano_data(file_path)
+            prepare_volcano_data(file_path, **options)
         )
 
         dataframes[dataset_name] = df

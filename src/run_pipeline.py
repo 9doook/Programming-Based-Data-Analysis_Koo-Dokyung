@@ -28,6 +28,8 @@ from src.download_data import (
 )
 from src.standardize_data import (
     read_deg_file,
+    input_options,
+    prepare_configured_input,
     split_annotation_rows,
     standardize_deg_file,
 )
@@ -122,7 +124,9 @@ def _run_quality_control(settings: dict) -> list[dict]:
             report = inspect_file(label, file_path)
         else:
             raw = read_deg_file(file_path)
-            annotated, unannotated = split_annotation_rows(raw)
+            options = input_options(settings["input"])
+            prepared, excluded = prepare_configured_input(raw, **options)
+            annotated, unannotated = split_annotation_rows(prepared, options.get("duplicate_symbol_policy", "error"))
             report = {
                 "label": label,
                 "filename": file_path.name,
@@ -130,7 +134,9 @@ def _run_quality_control(settings: dict) -> list[dict]:
                 "total_columns": int(len(raw.columns)),
                 "annotated_rows": int(len(annotated)),
                 "unannotated_rows": int(len(unannotated)),
-                "duplicate_gene_symbols": 0,
+                "valid_statistics_rows": int(len(prepared)),
+                "excluded_statistics_rows": int(len(excluded)),
+                "duplicate_gene_symbols": int(annotated["gene_symbol"].dropna().duplicated().sum()),
                 "required_numeric_columns": [
                     "log2fc", "pvalue", "padj"
                 ],
@@ -167,6 +173,7 @@ def _standardize_all(settings: dict) -> dict[str, int]:
             file_info["path"],
             output_path,
             standardized_dir / "unannotated",
+            **input_options(settings["input"]),
         )
         row_counts[dataset_name] = int(len(result))
         print(
