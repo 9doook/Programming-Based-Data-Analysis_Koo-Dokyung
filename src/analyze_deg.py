@@ -312,6 +312,28 @@ def analyze_dataset(
         log2fc_threshold,
     )
 
+    # Keep the standardized DEG outputs consistent with the standardized
+    # input tables used by enrichment_analysis.py and the consistency tests.
+    # Rows without both a gene symbol and an Ensembl ID are preserved
+    # separately in the unannotated output file below.
+    significant_unannotated_mask = get_unannotated_mask(significant)
+    unannotated_deg = significant.loc[
+        significant_unannotated_mask
+    ].copy()
+    annotated_significant = significant.loc[
+        ~significant_unannotated_mask
+    ].copy()
+
+    upregulated_unannotated_mask = get_unannotated_mask(upregulated)
+    annotated_upregulated = upregulated.loc[
+        ~upregulated_unannotated_mask
+    ].copy()
+
+    downregulated_unannotated_mask = get_unannotated_mask(downregulated)
+    annotated_downregulated = downregulated.loc[
+        ~downregulated_unannotated_mask
+    ].copy()
+
     output_dir = Path(output_dir)
 
     output_dir.mkdir(
@@ -319,30 +341,31 @@ def analyze_dataset(
         exist_ok=True,
     )
 
-    # Save DEG results using the existing output structure.
-    significant.to_csv(
-        output_dir / f"{dataset_name}_all_deg.csv",
+    # Save each dataset's DEG results in its own directory.
+    # This structure is shared by enrichment_analysis.py and its tests:
+    # results/deg/<dataset_name>/{all_deg,upregulated,downregulated}.csv
+    dataset_output_dir = output_dir / dataset_name
+    dataset_output_dir.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    annotated_significant.to_csv(
+        dataset_output_dir / "all_deg.csv",
         index=False,
     )
 
-    upregulated.to_csv(
-        output_dir / f"{dataset_name}_upregulated.csv",
+    annotated_upregulated.to_csv(
+        dataset_output_dir / "upregulated.csv",
         index=False,
     )
 
-    downregulated.to_csv(
-        output_dir / f"{dataset_name}_downregulated.csv",
+    annotated_downregulated.to_csv(
+        dataset_output_dir / "downregulated.csv",
         index=False,
     )
 
-    # Preserve significant but unannotated genes.
-    unannotated_mask = get_unannotated_mask(
-        significant
-    )
-
-    unannotated_deg = significant.loc[
-        unannotated_mask
-    ].copy()
+    # Preserve significant but unannotated genes separately.
 
     unannotated_dir = output_dir / "unannotated"
 
@@ -357,9 +380,7 @@ def analyze_dataset(
         index=False,
     )
 
-    annotated_deg_count = (
-        len(significant) - len(unannotated_deg)
-    )
+    annotated_deg_count = len(annotated_significant)
 
     summary = {
         "dataset": dataset_name,
