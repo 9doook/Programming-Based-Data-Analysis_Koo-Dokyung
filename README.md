@@ -3,7 +3,7 @@
 **주 연구:** GSE159984 — 제2형 당뇨병 및 대사 스트레스 조건에서의 인간 췌도 전사체 분석
 **범용성 검증:** GSE215421 — IVF vs NIFT 비교
 
-설치 후 데이터셋별 JSON 설정 파일을 지정하면 다운로드부터 결과 시각화까지 7단계를 자동 실행합니다. Windows 검증 환경에서 두 데이터셋의 전체 분석과 244개 자동화 테스트 통과를 확인하였습니다. 최종 범용성 개선 버전의 새 Clone 검증은 별도로 수행할 예정입니다.
+설치 후 데이터셋별 JSON 설정 파일을 지정하면 다운로드부터 결과 시각화까지 7단계를 자동 실행합니다. Windows 검증 환경에서 두 데이터셋의 전체 분석을 확인하였습니다. 선택적 조건 비교 분석 모듈을 추가한 개발 환경에서는 전체 252개 자동화 테스트를 통과하였습니다.
 
 ## 1. 프로젝트 개요 (Project Overview)
 
@@ -311,11 +311,13 @@ Programming-Based-Data-Analysis/
 │   ├── analyze_deg.py
 │   ├── enrichment_analysis.py
 │   ├── visualize_deg.py
-│   └── visualize_enrichment.py
+│   ├── visualize_enrichment.py
+│   └── compare_conditions.py
 │
 ├── tests/
 │   ├── conftest.py
 │   ├── test_generalizability.py
+│   ├── test_compare_conditions.py
 │   └── ...
 │
 ├── pytest.ini
@@ -447,6 +449,52 @@ python -m src.enrichment_analysis --config config/datasets/GSE159984.json
 python -m src.visualize_enrichment
 ```
 
+### 9.8 선택적 조건 비교 분석 (Condition Comparison)
+
+기존 7단계 파이프라인은 변경하지 않습니다. 두 개 이상의 인간 DEG 비교 조건이 있는 설정 파일을 사용하고, 먼저 기본 분석을 완료한 후 아래 명령어를 실행합니다.
+
+```bash
+python -m src.run_pipeline --config config/datasets/GSE159984.json
+python -m src.compare_conditions --config config/datasets/GSE159984.json
+python -m pytest tests/test_compare_conditions.py -v
+```
+
+GSE215421 설정에는 비교 조건이 하나뿐이므로 기본 파이프라인만 실행합니다. 비교 모듈은 표준화된 Ensembl ID 기반 테이블과 전체 DEG의 유의한 enrichment 결과를 사용합니다. 두 조건에서 공통으로 분석 가능한 ID를 기준으로 DEG 교집합, Jaccard 유사도, 발현 방향 일치율 및 log2FC의 Pearson/Spearman 상관계수를 계산합니다. 전체 조건의 교집합은 모든 조건에서 공통으로 분석 가능한 ID를 대상으로 합니다. 주석이 없는 행은 이 비교에서 제외됩니다.
+
+| 결과 파일 (`results/comparison/`) | 내용 |
+|---|---|
+| `common_deg_summary.csv`, `common_deg_list.csv` | 쌍별 공통 DEG 수 및 목록 |
+| `direction_agreement.csv` | 동일/반대 방향 및 일치율 |
+| `correlation_summary.csv` | 공통 분석 대상 및 상관계수 |
+| `common_pathways.csv`, `common_pathway_summary.csv` | 전체 DEG 기반 공통 유의 GO/KEGG 항목 |
+| `deg_intersections.csv` | 모든 조건 공통 분석 대상의 정확한 DEG 소속 패턴 |
+| `candidate_genes.csv` | 모든 조건의 공통 DEG와 발현 방향 |
+| `comparison_report.json` | 비교 조건, 기준, 공통 유전자 수 및 실행 기록 |
+| `intersection_plot`, `correlation_heatmap`, `candidate_gene_heatmap` | 각각 PNG 및 PDF 시각화 |
+
+#### GSE159984 비교 분석 결과
+
+| 비교 | 공통 DEG | 동일 방향 | 반대 방향 | 방향 일치율 | Spearman | 공통 GO/KEGG 항목 |
+|---|---:|---:|---:|---:|---:|---:|
+| T2D–Glucose | 8 | 3 | 5 | 37.5% | -0.080 | 0 |
+| T2D–Palmitate | 70 | 19 | 51 | 27.1% | -0.057 | 34 |
+| T2D–Combined Stress | 37 | 20 | 17 | 54.1% | 0.018 | 10 |
+| Glucose–Palmitate | 18 | 12 | 6 | 66.7% | 0.159 | 0 |
+| Glucose–Combined Stress | 41 | 39 | 2 | 95.1% | 0.299 | 0 |
+| Palmitate–Combined Stress | 174 | 172 | 2 | 98.9% | 0.322 | 5 |
+
+일치율은 두 조건 모두에서 DEG 기준을 충족한 유전자만을 분모로 사용합니다. 상관계수는 공통 분석 가능한 전체 유전자의 log2FC를 대상으로 합니다. 공통 GO/KEGG 항목은 각 라이브러리 내에서 두 조건 모두 유의한 항목의 개수를 합산한 값으로, 독립적인 생물학적 경로의 개수를 의미하지 않습니다.
+
+모든 조건에서 공통으로 선별된 DEG는 ARG2, SLC26A4, INHBE 3개입니다.
+
+| 유전자 | T2D log2FC | Glucose log2FC | Palmitate log2FC | Combined Stress log2FC |
+|---|---:|---:|---:|---:|
+| ARG2 | -0.651 | 0.640 | 1.038 | 1.421 |
+| SLC26A4 | 1.003 | 1.679 | -0.897 | 1.555 |
+| INHBE | 0.845 | 2.413 | 1.891 | 2.896 |
+
+INHBE(ENSG00000139269)는 적용한 DEG 기준에서 네 조건 모두 유의하게 상향 조절된 유일한 공통 유전자입니다. 후속 연구 후보로 제시하지만, 질병의 원인이나 치료 표적임을 입증한 것은 아닙니다. 팔미테이트는 T2D와 공통 DEG 및 공통 기능적 항목이 가장 많았으나 공통 DEG의 상당수가 반대 방향이었습니다. 모든 스트레스 조건에서 T2D와의 전체 log2FC 상관관계는 매우 약했습니다. 방향 일치율의 조건 간 차이, 교집합의 통계적 유의성 및 상승적 상호작용은 별도로 검정하지 않았습니다. 비교 결과는 각 원본 대비의 정의와 분석 가정에 의존합니다.
+
 ## 10. 재현성 및 자동화 테스트 (Reproducibility and Testing)
 
 테스트는 데이터나 분석 결과가 아직 생성되지 않은 새 Clone 환경에서도 실행할 수 있도록 단위 테스트와 실제 데이터 기반 통합 테스트를 구분합니다.
@@ -484,18 +532,18 @@ python -m pytest -v
 - Volcano plot 및 enrichment 시각화 검증
 - 오류 및 잘못된 입력에 대한 예외 처리
 
-현재 자동화 테스트는 총 **244개**입니다(기존 238개 + 범용성 테스트 6개). 새 Clone에서 원본 데이터와 결과가 없을 때는 기본 테스트 116개 통과, 통합 테스트 128개 건너뜀을 예상합니다. 최종 코드의 새 Clone에서는 아직 이 수치를 확인하지 않았습니다.
+현재 자동화 테스트는 총 **252개**입니다(기존 238개 + 범용성 테스트 6개 + 조건 비교 테스트 8개). 입력 및 결과 파일이 없는 환경에서는 124개 통과, 128개 건너뜀을 예상합니다. 이 수치는 비교 모듈을 추가한 최신 버전의 새 Clone에서 별도로 확인해야 합니다.
 
-| 검증 항목 | 확인 결과 |
+| 검증 환경 | 확인 결과 |
 |---|---|
-| 기존 GitHub 커밋 `ee3568d` 새 Clone | 7단계 성공, 238 passed |
-| 범용성 개선 작업 폴더 | 244 passed |
-| GSE159984 DEG 요약 | 기존 수치 일치 |
-| GSE215421 | 7단계 성공, 독립 DEG 개수와 일치 |
+| 기존 GitHub 커밋 `ee3568d` 새 Clone | 238 passed |
+| 범용성 개선 커밋 `24d4cf0` 새 Clone (2026-11-29, Windows, Python 3.14.7) | 분석 전 116 passed, 128 skipped; 분석 후 244 passed |
+| 동일 환경의 의존성 검사 | No broken requirements found |
+| GSE159984 / GSE215421 | 각각 7단계 성공, 47.053초 / 20.407초 |
 | GSE215421 제외 행 CSV | 5,051행 확인 |
-| GSE215421 풍부도 시각화 | 18개 그래프, PNG/PDF 총 36개 파일 |
+| 비교 모듈 추가 개발 환경 | GSE159984 기본 분석 및 비교 분석 성공, 252 passed |
 
-신규 데이터는 별도 다운로드 함수로 먼저 내려받고 파이프라인에서 재사용하였습니다. 최신 범용성 개선 코드의 GitHub 반영 및 새 Clone에서 두 데이터의 다운로드부터 실행까지 검증하는 작업은 아직 남아 있습니다. 전체 테스트 실행에는 기존 GSE159984 입력 및 결과가 필요합니다. 신규 데이터의 실제 분석은 위 실행 명령으로 별도 검증합니다.
+실행 시간은 해당 환경에서 측정한 값이며 일반적인 성능 보장을 의미하지 않습니다. 실행 보고서의 첫 단계는 다운로드 또는 재사용을 함께 기록합니다. 전체 통합 테스트에는 GSE159984 입력 및 결과가 필요합니다. 비교 모듈을 포함한 새 GitHub 버전의 독립 검증은 위 기본 파이프라인 검증과 구분합니다.
 
 ## 11. 연구의 한계 및 해석상의 주의점 (Limitations)
 
@@ -531,8 +579,8 @@ python -m pytest -v
 
 향후 다음과 같은 분석을 추가적으로 진행할 수 있습니다.
 
-- 네 가지 조건 사이의 공통 및 조건 특이적 DEG 비교
-- T2D와 복합 대사 스트레스 조건에서 공통으로 나타나는 생물학적 경로 탐색
+- 공통 DEG 및 경로 결과의 독립 코호트 검증
+- INHBE 등 후보 유전자의 세포 유형별 발현 및 기능 검증
 - 포도당과 팔미테이트 사이의 통계적 상호작용 분석
 - 췌도 베타세포 기능 저하와 관련된 후보 유전자 탐색
 - 추가적인 생물학적 경로 및 유전자 네트워크 분석
